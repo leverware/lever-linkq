@@ -1,0 +1,32 @@
+as0 = spl0; as1 = spl1;
+a_pd += as0*as0 + as1*as1;
+ab = 0;
+loop(NB,
+  M_ACT[ab] ? (
+    ac = M_CF + ab*10; az = M_ST + ab*8;
+    ay = ac[0]*as0 + az[0]; az[0] = ac[1]*as0 - ac[3]*ay + az[1]; az[1] = ac[2]*as0 - ac[4]*ay; as0 = ay;
+    ay = ac[0]*as1 + az[2]; az[2] = ac[1]*as1 - ac[3]*ay + az[3]; az[3] = ac[2]*as1 - ac[4]*ay; as1 = ay;
+    M_NST[ab] > 1 ? (
+      ay = ac[5]*as0 + az[4]; az[4] = ac[6]*as0 - ac[8]*ay + az[5]; az[5] = ac[7]*as0 - ac[9]*ay; as0 = ay;
+      ay = ac[5]*as1 + az[6]; az[6] = ac[6]*as1 - ac[8]*ay + az[7]; az[7] = ac[7]*as1 - ac[9]*ay; as1 = ay;
+    );
+  );
+  ab += 1;
+);
+og += og_d;
+as0 *= og; as1 *= og;
+a_pw += as0*as0 + as1*as1;
+// "bypass all" from the master: short crossfade between EQ'd and untouched signal
+abs(a_byp - a_bx) < 0.0001 ? ( a_bx = a_byp; ) : ( a_bx += (a_byp - a_bx)*0.003; );
+spl0 = as0 + (spl0 - as0)*a_bx;
+spl1 = as1 + (spl1 - as1)*a_bx;
+an_on ? (
+  M_RING[an_pos] = (spl0 + spl1)*0.5;
+  an_pos = (an_pos + 1) & (FFTN - 1);
+  an_cnt += 1;
+  an_cnt >= HOP ? (
+    an_cnt = 0;
+    a_an_run();
+    an_new = 1;
+  );
+);

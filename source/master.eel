@@ -1,0 +1,370 @@
+desc:LEVER_LINKQ Master
+// @description LEVER_LINKQ
+// @version %%VERSION%%
+// @author Leverware
+// @about
+//   An EQ for every stem, and one window where you see and change them all.
+//   Put LEVER_LINKQ Stem on each stem track and LEVER_LINKQ Master on the
+//   master track. Needs REAPER 6.74 or newer.
+// @changelog
+//   First public version.
+// @provides
+//   lever_linkq_stem.jsfx
+//   [script main] lever_linkq_helper.lua
+// Put one on the master track. It overlays the EQ curve and live spectrum of
+// every "LEVER_LINKQ Stem" in the project and lets you edit any of them from here. It also has its own 6-band EQ
+// for the track it sits on ("Master bus" in the list).
+// Needs REAPER 6.74 or newer.
+tags:equalizer analyzer
+options:gmem=%%GMEM%%
+
+%%SLIDERS%%
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+%%COMMON_INIT%%
+
+byp_init == 0 ? ( byp_init = 1; gmem[G_BYP] = 0; ui_match = 1; a_mg = 1; );
+
+// ---------------------------------------------------------------- master: audio thread
+// while "Bypass all" is on, make the untouched mix as loud as the EQ'd one,
+// from the before/after power every stem reports (and our own)
+function a_match() local(s, base, sd, sw, t, r)
+(
+  sd = 0; sw = 0; s = 0;
+  loop(NSLOT,
+    base = G_BASE + s*G_SZ;
+    (gmem[base] != 0 && (a_now - gmem[base + GS_HB]) < 1) ? ( sd += gmem[base + GS_PDRY]; sw += gmem[base + GS_PWET]; );
+    s += 1;
+  );
+  t = 1;
+  (a_byp && ui_match) ? (
+    sd > 10^(-9) ? t = sqrt(sw/sd);
+    pdry_s > 10^(-9) ? t *= sqrt(pwet_s/pdry_s);
+    t = min(max(t, 0.25), 4);
+  );
+  r = a_mg + (t - a_mg)*0.15;
+  abs(r - t) < 0.0002 ? r = t;
+  a_mgd = (r - a_mg)/max(samplesblock, 1);
+);
+
+// ---------------------------------------------------------------- master: GUI
+function g_alive(e) local(base)
+(
+  base = G_BASE + (e-1)*G_SZ;
+  e == 0 ? 1 : (gmem[base] != 0 && (g_now - gmem[base + GS_HB]) < 1.2);
+);
+
+// list the stems that are currently running, ordered by track number
+function g_scan() local(s, i, k, base)
+(
+  n_act = 0; s = 0; any_tsolo = 0;
+  loop(NSLOT,
+    g_alive(s + 1) ? (
+      base = G_BASE + s*G_SZ;
+      gmem[base + GS_TSOLO] > 0.5 ? any_tsolo = 1;
+      k = gmem[base + GS_TRK];
+      k < 1 ? k = 5000;
+      k = k*100 + s;
+      // insertion sort on (track, slot); keys kept at M_KEY
+      i = n_act;
+      while (i > 0 && M_KEY[i - 1] > k) (
+        M_ORD[i] = M_ORD[i - 1]; M_KEY[i] = M_KEY[i - 1];
+        i -= 1;
+      );
+      M_ORD[i] = s + 1; M_KEY[i] = k;
+      n_act += 1;
+    );
+    s += 1;
+  );
+);
+
+function g_ename(e)
+(
+  e == 0 ? ( sprintf(#nm, "Master bus"); ) : ( g_slot_name(e - 1); );
+  #nm;
+);
+
+function g_tsolo(e) ( e > 0 && gmem[G_BASE + (e-1)*G_SZ + GS_TSOLO] > 0.5; );
+
+// is entity e drawn? follows REAPER's track solos when the helper script runs
+function g_vis(e) local(r)
+(
+  r = M_HIDE[e] < 0.5;
+  (scr_on && any_tsolo && e > 0 && !g_tsolo(e)) ? r = 0;
+  r;
+);
+
+function g_get_remote(e, dst) local(base, i)
+(
+  base = G_BASE + (e-1)*G_SZ + GS_PAR;
+  i = 0;
+  loop(NP, dst[i] = gmem[base + i]; i += 1; );
+);
+
+function g_commit_remote(e) local(base, i)
+(
+  base = G_BASE + (e-1)*G_SZ;
+  i = 0;
+  loop(NP, gmem[base + GS_CMD + i] = M_ED[i]; i += 1; );
+  gmem[base + GS_SEQ] += 1;
+);
+
+function g_list_row(e, x, y, w, h) local(hov, bx, bw, bh, by, shown, solo)
+(
+  hov = g_in(x, y, w, h);
+  hov ? hl_e = e;
+  (e == sel_e || hov || e == hl_last) ? ( g_col(C_CHOSEN); gfx_rect(x + sc, y, w - 2*sc, h); );
+  g_col(C_LINE); gfx_rect(x, y + h - sc, w, sc);
+  gfx_setfont(2);
+  bw = 56*sc; bh = min(h - 6*sc, 20*sc);
+  bh < 13*sc ? bh = h - 2*sc;
+  by = floor(y + (h - bh)*0.5);
+  bx = x + w - 8*sc - bw;
+  g_ename(e);
+  g_col(g_vis(e) ? C_TEXT : C_QUIET);
+  g_text(x + 10*sc, y + h*0.5, #nm, bx - bw - 8*sc);
+  e > 0 ? (
+    solo = scr_on && g_tsolo(e);
+    g_button(bx, by, bw, bh, solo ? "soloed" : "solo", scr_on ? solo : 2) ? (
+      gmem[G_SOLOTRK] = gmem[G_BASE + (e-1)*G_SZ + GS_TRK];
+      gmem[G_SOLOSEQ] += 1;
+    );
+  );
+  bx -= bw + 4*sc;
+  shown = M_HIDE[e] < 0.5;
+  g_button(bx, by, bw, bh, shown ? "shown" : "hidden", 0) ? M_HIDE[e] = shown;
+  (click && hov && cap_id == 0) ? ( sel_e = e; cap_id = 1; );
+);
+
+function g_list(x, y, w, h) local(rh, k, ry, i, nh)
+(
+  g_panel(x, y, w, h);
+  hl_last = hl_e; hl_e = -1;
+  nh = 76*sc;    // room for the button and notes at the bottom
+  scr_on ? nh = 42*sc;
+  rh = min(28*sc, floor((h - nh)/(n_act + 1)));
+  ry = y + sc;
+  g_list_row(0, x, ry, w, rh);
+  ry += rh;
+  k = 0;
+  loop(n_act,
+    g_list_row(M_ORD[k], x, ry, w, rh);
+    ry += rh;
+    k += 1;
+  );
+  gfx_setfont(2);
+  n_act == 0 ? (
+    g_col(C_TEXT);
+    g_text(x + 10*sc, ry + 18*sc, "No stems yet. Add the effect", x + w);
+    g_text(x + 10*sc, ry + 36*sc, "LEVER_LINKQ Stem to a track", x + w);
+    g_text(x + 10*sc, ry + 54*sc, "and it appears here.", x + w);
+  );
+  scr_on ? 0 : (
+    g_col(C_QUIET);
+    g_text(x + 10*sc, y + h - 60*sc, "Solo and track names need the", x + w);
+    g_text(x + 10*sc, y + h - 44*sc, "helper. Run it from Actions.", x + w);
+  );
+  g_button(x + 8*sc, y + h - 32*sc, w - 16*sc, 24*sc, scr_on ? "Show all and clear solos" : "Show all", 0) ? (
+    scr_on ? ( gmem[G_SOLOTRK] = -1; gmem[G_SOLOSEQ] += 1; );
+    i = 0;
+    loop(NSLOT + 1, M_HIDE[i] = 0; i += 1; );
+  );
+);
+
+// which stem's line is under the mouse? (points are in M_PY)
+function g_near(e, n) local(k, y)
+(
+  (g_in(gx, gy, gw, gh) && hov_b < 0 && cap_id == 0) ? (
+    k = min(max(floor((mx - gx)/(gw - 1)*(n - 1) + 0.5), 0), n - 1);
+    y = abs(M_PY[k] - my);
+    y < near_d ? ( near_d = y; hl_e = e; );
+  );
+);
+
+// the stems that are not being edited: soft lines, brighter when pointed at
+function g_others(spec) local(k, e)
+(
+  k = -1;
+  loop(n_act + 1,
+    e = k < 0 ? 0 : M_ORD[k];
+    (e != ed_e && g_vis(e) && (spec || !g_is_flat(e))) ? (
+      spec ? g_load_spec(e) : g_load_curve(e);
+      g_near(e, spec ? NSPEC : NCURVE);
+      g_col(e == hl_last ? C_TEXT : spec ? C_OFF : C_QUIET);
+      g_polyline(spec ? NSPEC : NCURVE, e == hl_last ? 2*sc : sc);
+    );
+    k += 1;
+  );
+);
+
+// write each curve's name where the curve is strongest, moving down when taken
+function g_curve_names() local(k, e, i, j, src, best, x, y, w, free, tries)
+(
+  gfx_setfont(2);
+  n_lab = 0;
+  k = -1;
+  loop(n_act + 1,
+    e = k < 0 ? 0 : M_ORD[k];
+    (e != ed_e && g_vis(e) && !g_is_flat(e)) ? (
+      src = M_CURVE + e*NCURVE;
+      best = 0; i = 0;
+      loop(NCURVE, abs(src[i]) > abs(src[best]) ? best = i; i += 1; );
+      g_ename(e);
+      w = g_strw(#nm) + 8*sc;
+      x = min(max(gx + (gw - 1)*best/(NCURVE - 1) + 8*sc, gx + 56*sc), gx + gw - w - 4*sc);
+      y = min(max(g_db2y(src[best]) - 18*sc, gy + 26*sc), gy + gh - 40*sc);
+      tries = 0; free = 0;
+      while (!free && tries < 8) (
+        free = 1; j = 0;
+        loop(n_lab,
+          (abs(M_LAB[j*3 + 1] - y) < 16*sc && x < M_LAB[j*3] + M_LAB[j*3 + 2] && x + w > M_LAB[j*3]) ? free = 0;
+          j += 1;
+        );
+        free ? 0 : ( y += 16*sc; );
+        tries += 1;
+      );
+      (free && n_lab < 33) ? (
+        M_LAB[n_lab*3] = x; M_LAB[n_lab*3 + 1] = y; M_LAB[n_lab*3 + 2] = w;
+        n_lab += 1;
+        g_col(C_GROUND); gfx_rect(x, y, w, 16*sc);
+        g_col(e == hl_last ? C_TEXT : C_QUIET);
+        g_text(x + 4*sc, y + 8*sc, #nm, x + w);
+      );
+    );
+    k += 1;
+  );
+);
+
+function g_master_frame() local(sth, lw, k, e, x, r, cy, byp, ly, w)
+(
+  g_begin();
+  gmem[G_MHB] = g_now;
+  gmem[G_SHB] !== shb_last ? ( shb_last = gmem[G_SHB]; shb_t = g_now; );
+  scr_on = (shb_t > 0 && (g_now - shb_t) < 1.5);
+  g_scan();
+  (sel_e > 0 && !g_alive(sel_e)) ? sel_e = 0;
+  pad = 20*sc; sth = 118*sc; lw = 280*sc;
+  g_nameline("LEVER_LINKQ MASTER", "see and change the EQ of every stem in one place.");
+  g_footer();
+  ui_about ? g_about("An EQ for every stem, and one window where you see and change them all.") : (
+    cy = pad + 52*sc; ly = cy + 20*sc;
+    gx = pad + lw + 18*sc; gy = ly; gw = gfx_w - gx - pad;
+    gh = gfx_h - gy - sth - pad - 120*sc;
+    gw < 50 ? gw = 50;
+    gh < 50 ? gh = 50;
+
+    // (re)load the settings being edited
+    sel_e != ed_e ? ( ed_e = sel_e; ed_hold = 0; sel_b = -1; cap_id >= 100 ? cap_id = 1; );
+    (g_now > ed_hold && (cap_id == 0 || cap_id == 1)) ? (
+      ed_e == 0 ? g_get_self(M_ED) : g_get_remote(ed_e, M_ED);
+    );
+    g_graph_input();
+
+    // curves
+    g_update_curve(ed_e, M_ED);
+    ed_e != 0 ? ( g_get_self(M_TMPP); g_update_curve(0, M_TMPP); );
+    k = 0;
+    loop(n_act,
+      e = M_ORD[k];
+      e != ed_e ? ( g_get_remote(e, M_TMPP); g_update_curve(e, M_TMPP); );
+      k += 1;
+    );
+
+    // left: the stems
+    gfx_setfont(1);
+    g_col(C_TEXT);
+    x = g_caps(pad, cy, "STEMS");
+    g_note(x + 10*sc, cy, "pick one to change it.", gx - 10*sc);
+    g_list(pad, ly, lw, gh + 10*sc + sth);
+
+    // right: the graph of the one that is picked, over all the others
+    near_d = 6*sc;
+    g_graph_back(ed_e);
+    ui_spec ? g_others(1);
+    ui_curves ? g_others(0);
+    ui_curves ? g_curve_names();
+    g_graph_sel(ed_e);
+    g_draw_handles();
+    g_info();
+    (hov_b < 0 && near_d < 6*sc && hl_e >= 0) ? (
+      gfx_setfont(1);
+      g_ename(hl_e);
+      g_col(C_TEXT);
+      g_text(gx + 52*sc, gy + 14*sc, #nm, gx + gw);
+    );
+    g_strip(gx, gy + gh + 10*sc, gw, sth);
+
+    r = g_range_buttons(gfx_w - pad, cy);
+    r = g_switch(r, cy, "Curves", ui_curves);
+    sw_hit ? ui_curves = 1 - ui_curves;
+    r = g_switch(r, cy, "Spectra", ui_spec);
+    sw_hit ? ui_spec = 1 - ui_spec;
+    gfx_setfont(1);
+    g_col(C_TEXT);
+    x = g_caps(gx, cy, "EQ") + 10*sc;
+    g_ename(ed_e);
+    x = g_text(x, cy, #nm, r);
+    g_note(x + 14*sc, cy, "Drag a number, or double-click to add one.", r);
+
+    // bottom: before and after
+    cy = gy + gh + sth + 36*sc;
+    gfx_setfont(1);
+    g_col(C_TEXT);
+    x = g_caps(pad, cy, "COMPARE");
+    g_note(x + 10*sc, cy, "hear the mix with and without every EQ. Turn the EQs back on before you render.", gfx_w - pad);
+    cy += 16*sc;
+    g_panel(pad, cy, gfx_w - 2*pad, 40*sc);
+    cy += 20*sc;
+    byp = gmem[G_BYP] > 0.5;
+    w = g_strw("All EQs: bypassed") + 24*sc;
+    g_button(pad + 10*sc, cy - 12*sc, w, 24*sc, byp ? "All EQs: bypassed" : "All EQs: on", byp) ? ( gmem[G_BYP] = 1 - byp; );
+    x = pad + 10*sc + w + 10*sc;
+    w = g_strw("Same loudness: off") + 24*sc;
+    g_button(x, cy - 12*sc, w, 24*sc, ui_match ? "Same loudness: on" : "Same loudness: off", 0) ? ui_match = 1 - ui_match;
+    x += w + 14*sc;
+    byp ? (
+      g_col(C_ACTION);
+      g_text(x, cy, ui_match ? "You are hearing the mix without any EQ, at the same loudness." : "You are hearing the mix without any EQ.", gfx_w - pad - 10*sc);
+    ) : (
+      g_note(x, cy, ui_match ? "The bypassed mix is matched in loudness, so you compare tone." : "The bypassed mix plays at its own loudness.", gfx_w - pad - 10*sc);
+    );
+  );
+
+  ed_dirty ? (
+    ed_e == 0 ? g_commit_self(M_ED) : g_commit_remote(ed_e);
+    ed_dirty = 0;
+    ed_hold = g_now + 0.35;
+  );
+);
+
+@block
+a_now = time_precise();
+srate != sr_cur ? a_setup_sr();
+a_read_sliders();
+a_smooth();
+an_on = (a_now - gfx_seen) < 1;
+gmem[G_MAHB] = a_now;
+a_byp = gmem[G_BYP] > 0.5;
+a_match();
+
+@sample
+%%SAMPLE%%
+a_mg += a_mgd;
+spl0 *= a_mg; spl1 *= a_mg;
+
+
+@serialize
+file_var(0, ui_range);
+file_var(0, ui_spec);
+file_var(0, ui_curves);
+file_var(0, ui_match);
+file_mem(0, M_HIDE, 33);
+(ui_range != 6 && ui_range != 24) ? ui_range = 12;
+
+@gfx 1240 800
+g_master_frame();

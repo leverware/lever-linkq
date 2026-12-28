@@ -1,0 +1,226 @@
+desc:LEVER_LINKQ Stem
+// @noindex
+// @version %%VERSION%%
+// @author Leverware
+// Put one on every stem or folder track. Each one shows up in
+// "LEVER_LINKQ Master", where it can be seen and edited next to all the others.
+// Needs REAPER 6.74 or newer.
+tags:equalizer analyzer
+options:gmem=%%GMEM%%
+
+%%SLIDERS%%
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+%%COMMON_INIT%%
+
+// ---------------------------------------------------------------- stem: link (audio thread)
+function a_claim(now) local(i, base, best, bestage, age, u)
+(
+  claim_t0 == 0 ? claim_t0 = now;
+  best = -1;
+  (pref >= 0 && pref < NSLOT) ? (
+    base = G_BASE + pref*G_SZ;
+    u = gmem[base]; age = now - gmem[base + GS_HB];
+    (u == 0 || u == uid || age > 0.5) ? ( best = pref; )
+    : (now - claim_t0) < 1.5 ? ( best = -2; );
+  );
+  best == -1 ? (
+    i = 0;
+    while (i < NSLOT && best < 0) (
+      gmem[G_BASE + i*G_SZ] == 0 ? best = i;
+      i += 1;
+    );
+    best < 0 ? (
+      bestage = 3; i = 0;
+      loop(NSLOT,
+        age = now - gmem[G_BASE + i*G_SZ + GS_HB];
+        age > bestage ? ( bestage = age; best = i; );
+        i += 1;
+      );
+    );
+  );
+  best >= 0 ? (
+    slot = best; pref = best;
+    base = G_BASE + slot*G_SZ;
+    gmem[base] = uid;
+    gmem[base + GS_HB] = now;
+    last_seq = gmem[base + GS_SEQ];
+    gmem[base + GS_TNLEN] = 0; gmem[base + GS_TNTRK] = 0; gmem[base + GS_TSOLO] = 0;
+    i = 0;
+    loop(NSPEC, gmem[base + GS_SPEC + i] = -160; i += 1; );
+    claim_t0 = 0;
+  );
+);
+
+// apply settings the master wrote for us
+function a_apply_cmd(src) local(i, v, mask)
+(
+  mask = 0; i = 0;
+  loop(NP,
+    v = min(max(gmem[src + i], M_PMIN[i]), M_PMAX[i]);
+    (i > 0 && ((i - 1) % 5) < 2) ? v = floor(v + 0.5);
+    v !== M_TGT[i] ? ( M_TGT[i] = v; mask |= 2^i; );
+    i += 1;
+  );
+  mask ? ( a_write_sliders(); slider_automate(mask); );
+);
+
+function a_link(now) local(base, i, seq)
+(
+  slot >= 0 ? ( gmem[G_BASE + slot*G_SZ] != uid ? ( slot = -1; pref = -1; ); );
+  slot < 0 ? a_claim(now);
+  slot >= 0 ? (
+    base = G_BASE + slot*G_SZ;
+    gmem[base + GS_HB] = now;
+    seq = gmem[base + GS_SEQ];
+    seq != last_seq ? ( last_seq = seq; a_apply_cmd(base + GS_CMD); );
+    i = 0;
+    loop(NP, gmem[base + GS_PAR + i] = M_TGT[i]; i += 1; );
+    gmem[base + GS_TRK] = host_trk;
+    gmem[base + GS_SR] = srate;
+    gmem[base + GS_NLEN] = name_len;
+    i = 0;
+    loop(24, gmem[base + GS_NAME + i] = M_NAME[i]; i += 1; );
+    an_new ? (
+      an_new = 0;
+      i = 0;
+      loop(NSPEC, gmem[base + GS_SPEC + i] = M_SPEC[i]; i += 1; );
+    );
+    gmem[base + GS_PDRY] = pdry_s;
+    gmem[base + GS_PWET] = pwet_s;
+  );
+);
+
+// ---------------------------------------------------------------- stem: GUI
+function g_self_name() local(i)
+(
+  (slot >= 0 && !name_edit) ? ( g_slot_name(slot); ) : (
+    strcpy(#nm, "");
+    i = 0;
+    loop(name_len, sprintf(#ch, "%c", M_NAME[i]); strcat(#nm, #ch); i += 1; );
+    (name_len == 0 && !name_edit) ? sprintf(#nm, "Not linked");
+  );
+  #nm;
+);
+
+function g_set_name(s) local(i)
+(
+  name_len = min(strlen(s), 24);
+  i = 0;
+  loop(name_len, M_NAME[i] = str_getchar(s, i); i += 1; );
+);
+
+function g_name_keys() local(ch)
+(
+  while ((ch = gfx_getchar()) > 0) (
+    (ch == 13 || ch == 27) ? ( name_edit = 0; )
+    : ch == 8 ? ( name_len > 0 ? name_len -= 1; )
+    : (ch >= 32 && ch < 127 && name_len < 24) ? ( M_NAME[name_len] = ch; name_len += 1; );
+  );
+);
+
+function g_name_menu() local(r)
+(
+  gfx_x = mx; gfx_y = my;
+  r = gfx_showmenu("Type a name...|Use track name|Drums|Bass|Guitars|Keys|Synths|Vocals|Backing vocals|Strings|Brass|Percussion|FX|Music|Dialogue|Ambience");
+  r == 1 ? ( name_len = 0; name_edit = 1; );
+  r == 2 ? ( name_len = 0; name_edit = 0; );
+  r >= 3 ? (
+    name_edit = 0;
+    g_set_name(r == 3 ? "Drums" : r == 4 ? "Bass" : r == 5 ? "Guitars" : r == 6 ? "Keys" : r == 7 ? "Synths"
+      : r == 8 ? "Vocals" : r == 9 ? "Backing vocals" : r == 10 ? "Strings" : r == 11 ? "Brass" : r == 12 ? "Percussion"
+      : r == 13 ? "FX" : r == 14 ? "Music" : r == 15 ? "Dialogue" : "Ambience");
+  );
+  cap_id = 0; lb_prev = 0; rb_prev = 0;
+);
+
+function g_stem_frame() local(x, r, cy, w, sth)
+(
+  g_begin();
+  name_edit ? g_name_keys();
+  pad = 14*sc; sth = 118*sc;
+  g_nameline("LEVER_LINKQ STEM", "an EQ for this track that the master window can see and change.");
+  slot >= 0 ? wait_t = g_now;
+  strcpy(#trouble, "");
+  g_bypassed() ? strcpy(#trouble, "All EQs are bypassed from the master window. This track plays without its EQ.")
+  : (g_now - wait_t) > 3 ? strcpy(#trouble, "!! This stem does not show in the master window. 32 stems is the limit, or the track is not playing. The EQ here still works.");
+  g_footer();
+  ui_about ? g_about("An EQ for every stem, and one window where you see and change them all.") : (
+    cy = pad + 48*sc;
+    gx = pad; gy = cy + 20*sc; gw = gfx_w - 2*pad; gh = gfx_h - gy - sth - pad - 34*sc;
+    gw < 50 ? gw = 50;
+    gh < 50 ? gh = 50;
+
+    (g_now > ed_hold && cap_id == 0) ? g_get_self(M_ED);
+    g_graph_input();
+    g_update_curve(0, M_ED);
+    g_graph_back(0);
+    g_graph_sel(0);
+    g_draw_handles();
+    g_info();
+    g_strip(pad, gy + gh + 10*sc, gw, sth);
+
+    // name, link state, view
+    r = g_range_buttons(gfx_w - pad, cy);
+    r = g_switch(r, cy, "Spectrum", ui_spec);
+    sw_hit ? ui_spec = 1 - ui_spec;
+    g_col(C_TEXT);
+    x = g_caps(pad, cy, "EQ") + 10*sc;
+    g_col(C_QUIET);
+    x = g_text(x, cy, "Name", r) + 8*sc;
+    g_self_name();
+    name_edit ? (
+      w = 200*sc;
+      g_col(C_ACTION); g_box(x, cy - 12*sc, w, 24*sc);
+      name_len == 0 ? ( g_col(C_OFF); g_text(x + 8*sc, cy, "for example Drums", x + w - 4*sc); )
+      : ( strcat(#nm, "_"); g_col(C_TEXT); g_text(x + 8*sc, cy, #nm, x + w - 4*sc); );
+      (click && cap_id == 0) ? name_edit = 0;
+    ) : (
+      w = g_strw(#nm) + 20*sc;
+      g_button(x, cy - 12*sc, w, 24*sc, #nm, 0) ? g_name_menu();
+    );
+    x += w + 12*sc;
+    g_bypassed() ? (
+      g_col(C_ACTION); g_text(x, cy, "Bypassed.", r);
+    ) : slot >= 0 ? (
+      g_note(x, cy, "Linked to the master window.", r);
+    ) : (g_now - wait_t) > 3 ? (
+      g_col(C_ACTION); g_text(x, cy, "!! Not linked.", r);
+    ) : g_note(x, cy, "Linking.", r);
+  );
+
+  ed_dirty ? ( g_commit_self(M_ED); ed_dirty = 0; ed_hold = g_now + 0.1; );
+);
+
+@block
+a_now = time_precise();
+srate != sr_cur ? a_setup_sr();
+blk_cnt += 1;
+(blk_cnt % 32) == 1 ? host_trk = get_host_placement() + 1;
+a_read_sliders();
+a_link(a_now);
+a_smooth();
+an_on = ((a_now - gfx_seen) < 1 || (a_now - gmem[G_MHB]) < 1);
+a_byp = (gmem[G_BYP] > 0.5 && (a_now - gmem[G_MAHB]) < 1);
+
+@sample
+%%SAMPLE%%
+
+@serialize
+file_avail(0) < 0 ? ( slot >= 0 ? pref = slot; );
+file_var(0, pref);
+file_var(0, name_len);
+file_mem(0, M_NAME, 24);
+file_var(0, ui_range);
+file_var(0, ui_spec);
+pref = floor(pref + 0.5);
+name_len = min(max(floor(name_len + 0.5), 0), 24);
+(ui_range != 6 && ui_range != 24) ? ui_range = 12;
+
+@gfx 1000 600
+g_stem_frame();
